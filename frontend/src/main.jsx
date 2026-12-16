@@ -7,6 +7,8 @@ import { I18nProvider } from './i18n/I18nContext.jsx'
 import Layout from './components/Layout.jsx'
 import ProtectedRoute, { GuestOnlyRoute } from './components/ProtectedRoute.jsx'
 import Home from './pages/Home.jsx'
+import MyProperties from './pages/host/MyProperties.jsx'
+import CreateProperty from './pages/host/CreateProperty.jsx'
 import PropertyDetails from './pages/PropertyDetails.jsx'
 import OfferingDetails from './pages/OfferingDetails.jsx'
 import NotFound from './pages/NotFound.jsx'
@@ -65,10 +67,14 @@ const router = createBrowserRouter([
         ],
       },
 
-      // Hosts & admins
+     // Hosts & admins
       {
         element: <ProtectedRoute roles={['host', 'admin']} />,
-        children: [{ path: 'host/reservations', element: <HostReservations /> }],
+        children: [
+          { path: 'host/reservations', element: <HostReservations /> },
+          { path: 'host/properties', element: <MyProperties /> },
+          { path: 'host/properties/new', element: <CreateProperty /> },
+        ],
       },
 
       // Admins only

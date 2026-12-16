@@ -48,9 +48,13 @@ const LOCAL_PHOTOS = ['/1.jpg', '/2.jpg', '/3.jpg', '/4.jpg', '/5.jpg']
 
 /** The card photo: the listing's main image, or one of the local photos for seeded picsum placeholders. */
 export function cardPhoto(property) {
-  const url = property.primary_image?.url
-  return !url || url.includes('picsum.photos') ? LOCAL_PHOTOS[property.id % LOCAL_PHOTOS.length] : url
+  const path = property.primary_image?.image_path || property.primary_image?.url
+  if (path && !path.includes('picsum.photos')) {
+    return path.startsWith('http') ? path : `http://localhost:8000${path}`
+  }
+  return LOCAL_PHOTOS[(property.id || 0) % LOCAL_PHOTOS.length]
 }
+
 
 /** "$356 USD for 2 nights" with dates chosen, else "$178 USD per night". */
 export function priceLabel(t, locale, property, nights = 0) {
