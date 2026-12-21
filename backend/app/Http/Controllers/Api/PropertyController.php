@@ -2,96 +2,44 @@
 
 namespace App\Http\Controllers\Api;
 
-use App\Enums\PropertyType;
 use App\Http\Controllers\Controller;
-use App\Http\Requests\PropertySearchRequest;
 use App\Models\Property;
-use App\Support\FlexibleStay;
-use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
-use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Storage;
 
 class PropertyController extends Controller
 {
-    // 1. Получить все опубликованные квартиры (для витрины)
-    // Homepage search bar + filters: every query param is optional, see PropertySearchRequest.
-    public function index(PropertySearchRequest $request)
+    // 1. Все опубликованные квартиры (для витрины)
+    public function index()
     {
-        $filters = $request->validated();
-
         $properties = Property::published()
-            ->when($filters['category'] ?? null, fn (Builder $query, string $category) => $category === 'hotels'
-                ? $query->where('property_type', PropertyType::Hotel)
-                : $query->where('property_type', '!=', PropertyType::Hotel))
-            ->when($filters['location'] ?? null, function (Builder $query, string $location) {
-                // Escape LIKE wildcards so "%" or "_" typed by the user match literally
-                $like = '%'.addcslashes($location, '%_\\').'%';
-                $query->where(fn (Builder $q) => $q
-                    ->where('city', 'like', $like)
-                    ->orWhere('country', 'like', $like)
-                    ->orWhere('title', 'like', $like));
-            })
-            ->when(
-                isset($filters['check_in'], $filters['check_out']),
-                fn (Builder $query) => $this->whereFreeAround($query, $filters['check_in'], $filters['check_out'], (int) ($filters['flexible_days'] ?? 0)),
-            )
-            ->when($filters['guests'] ?? null, fn (Builder $query, int $guests) => $query->where('max_guests', '>=', $guests))
-            ->when($filters['pets'] ?? null, fn (Builder $query) => $query->where('pets_allowed', true))
-            ->when(isset($filters['min_price']), fn (Builder $query) => $query->where('price_per_night', '>=', $filters['min_price']))
-            ->when(isset($filters['max_price']), fn (Builder $query) => $query->where('price_per_night', '<=', $filters['max_price']))
-            ->when($filters['types'] ?? null, fn (Builder $query, array $types) => $query->whereIn('property_type', $types))
-            ->when($filters['bedrooms'] ?? null, fn (Builder $query, int $bedrooms) => $query->where('bedrooms', '>=', $bedrooms))
-            ->when($filters['amenities'] ?? null, fn (Builder $query, array $amenityIds) => $query->whereHas(
-                'amenities',
-                fn (Builder $q) => $q->whereIn('amenities.id', $amenityIds),
-                '=',
-                count($amenityIds),
-            ))
             ->with(['primaryImage', 'host:id,name'])
-            // For the cards: "★ 4.95 (108)" → reviews_avg_rating, reviews_count
-            ->withAvg('reviews', 'rating')
-            ->withCount('reviews')
             ->latest()
             ->get();
-
-        if (isset($filters['stay'])) {
-            $freeIds = FlexibleStay::filter($properties->modelKeys(), $filters['stay'], $filters['months'] ?? []);
-            $properties = $properties->only($freeIds)->values();
-        }
 
         return response()->json($properties);
     }
 
-    /**
-     * Free for the stay [checkIn, checkOut), or with "± N days" for the same number of nights moved
-     * up to N days earlier or later (never starting in the past).
-     */
-    private function whereFreeAround(Builder $query, string $checkIn, string $checkOut, int $flexibleDays): void
+    // 2. Квартиры текущего хозяина (для Host Dashboard)
+    public function myProperties(Request $request)
     {
-        $checkIn = Carbon::parse($checkIn);
-        $checkOut = Carbon::parse($checkOut);
-        $today = Carbon::today();
+        $properties = $request->user()
+            ->properties()
+            ->with(['primaryImage', 'amenities'])
+            ->latest()
+            ->get();
 
-        $query->where(function (Builder $anyShift) use ($checkIn, $checkOut, $flexibleDays, $today) {
-            foreach (range(-$flexibleDays, $flexibleDays) as $shift) {
-                $shiftedIn = $checkIn->copy()->addDays($shift);
-                if ($shiftedIn->lt($today)) {
-                    continue;
-                }
-                $anyShift->orWhere(fn (Builder $q) => $q->availableBetween($shiftedIn, $checkOut->copy()->addDays($shift)));
-            }
-        });
+        return response()->json($properties);
     }
 
-    // 2. Показать детали одной квартиры
+    // 3. Детали одной квартиры
     public function show(Property $property)
     {
         $property->load(['images', 'amenities', 'host:id,name']);
-
         return response()->json($property);
     }
 
-    // 3. Создать новую квартиру (только для авторизованного хозяина)
+    // 4. Создание квартиры + загрузка фотографий
     public function store(Request $request)
     {
         $validated = $request->validate([
@@ -106,25 +54,40 @@ class PropertyController extends Controller
             'bedrooms' => 'required|integer|min:0',
             'beds' => 'required|integer|min:1',
             'bathrooms' => 'required|numeric|min:0.5',
-            'pets_allowed' => 'sometimes|boolean',
             'status' => 'sometimes|string',
+            'amenities' => 'sometimes|array',
+            'images' => 'sometimes|array',
+            'images.*' => 'image|max:5120', // до 5 МБ на фото
         ]);
 
-        // Создаем через связь, как указано в комментарии к модели!
+        // Создаем квартиру (по умолчанию published, если не передано иное)
+        $validated['status'] = $validated['status'] ?? 'published';
         $property = $request->user()->properties()->create($validated);
 
-        // Если передали массив ID удобств (amenities)
-        if ($request->has('amenities')) {
-            $property->amenities()->sync($request->amenities);
+        // Привязываем удобства
+        if (!empty($validated['amenities'])) {
+            $property->amenities()->sync($validated['amenities']);
         }
+
+        // Сохраняем загруженные фото
+        if ($request->hasFile('images')) {
+            foreach ($request->file('images') as $index => $file) {
+                $path = $file->store('properties', 'public');
+                $property->images()->create([
+                    'image_path' => '/storage/' . $path,
+                    'is_primary' => $index === 0,
+                    'sort_order' => $index,
+                ]);
+            }
+        }
+
 
         return response()->json($property->load(['images', 'amenities']), 201);
     }
 
-    // 4. Обновить свою квартиру
+    // 5. Обновление квартиры
     public function update(Request $request, Property $property)
     {
-        // Защита: редактировать может только владелец
         if ($property->host_id !== $request->user()->id) {
             return response()->json(['message' => 'Forbidden'], 403);
         }
@@ -141,8 +104,8 @@ class PropertyController extends Controller
             'bedrooms' => 'sometimes|integer|min:0',
             'beds' => 'sometimes|integer|min:1',
             'bathrooms' => 'sometimes|numeric|min:0.5',
-            'pets_allowed' => 'sometimes|boolean',
             'status' => 'sometimes|string',
+            'amenities' => 'sometimes|array',
         ]);
 
         $property->update($validated);
@@ -154,7 +117,7 @@ class PropertyController extends Controller
         return response()->json($property->load(['images', 'amenities']));
     }
 
-    // 5. Удалить квартиру
+    // 6. Удаление квартиры
     public function destroy(Request $request, Property $property)
     {
         if ($property->host_id !== $request->user()->id) {
@@ -162,7 +125,6 @@ class PropertyController extends Controller
         }
 
         $property->delete();
-
         return response()->json(['message' => 'Deleted']);
     }
 }

@@ -135,9 +135,14 @@ export function MenuItems({ onOpenLanguage, hideLogin = false }) {
         {t('menu.trips')}
       </Link>
       {isHost && (
-        <Link to="/host/reservations" role="menuitem" className={`${item} font-semibold`}>
-          {t('menu.reservations')}
-        </Link>
+        <>
+          <Link to="/host/reservations" role="menuitem" className={`${item} font-semibold`}>
+            {t('menu.reservations')}
+          </Link>
+          <Link to="/host/properties" role="menuitem" className={`${item} font-semibold`}>
+            Мои объявления
+          </Link>
+        </>
       )}
       <Link to="/wishlists" role="menuitem" className={`${item} font-semibold`}>
         {t('menu.wishlists')}

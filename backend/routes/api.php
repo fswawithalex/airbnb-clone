@@ -79,10 +79,12 @@ Route::get('/properties/{property}/availability', [BookingController::class, 'av
 Route::get('/properties/{property}/unavailable-dates', [BookingController::class, 'unavailableDates'])->whereNumber('property');
 
 Route::middleware('auth:sanctum')->group(function () {
+    Route::get('/my-properties', [PropertyController::class, 'myProperties']);
     Route::post('/properties', [PropertyController::class, 'store']);
     Route::put('/properties/{property}', [PropertyController::class, 'update']);
     Route::delete('/properties/{property}', [PropertyController::class, 'destroy']);
 });
+
 
 /*
 | Module 3: bookings & reservations. Contract: docs/api-bookings.md
